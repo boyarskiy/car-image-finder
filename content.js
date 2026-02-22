@@ -22,10 +22,11 @@ if (window.__carFinderInjected) {
 }
 
 function initCarFinder() {
-  let pendingImageUrl = null;
+  let pendingImageUrls = null;
   let currentHighlighted = null;
   let panelVisible = true;
   let dropHandled = false;
+  const selectedImageUrls = new Set();
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.action === "togglePanel") {
@@ -50,6 +51,7 @@ function initCarFinder() {
       </div>
       <div id="cf-recent" class="cf-recent"></div>
       <div id="cf-status" class="cf-status"></div>
+      <div id="cf-selection" class="cf-selection"></div>
       <div id="cf-results" class="cf-results"></div>
     </div>
   `;
@@ -60,6 +62,7 @@ function initCarFinder() {
   const closeBtn = document.getElementById("cf-close");
   const resultsGrid = document.getElementById("cf-results");
   const statusEl = document.getElementById("cf-status");
+  const selectionEl = document.getElementById("cf-selection");
   const recentEl = document.getElementById("cf-recent");
   const header = document.getElementById("cf-header");
 
@@ -130,7 +133,44 @@ function initCarFinder() {
     });
   }
 
+  function renderSelectionHint() {
+    const count = selectedImageUrls.size;
+    if (!count) {
+      selectionEl.textContent =
+        "Tip: click images to select multiple, then drag one selected image.";
+      return;
+    }
+    selectionEl.textContent =
+      `${count} image${count === 1 ? "" : "s"} selected. Drag to upload all selected images.`;
+  }
+
+  function clearSelectedCards() {
+    resultsGrid
+      .querySelectorAll(".cf-thumb.selected")
+      .forEach((el) => el.classList.remove("selected"));
+  }
+
+  function selectOnlyCard(card, imageUrl) {
+    selectedImageUrls.clear();
+    clearSelectedCards();
+    selectedImageUrls.add(imageUrl);
+    card.classList.add("selected");
+    renderSelectionHint();
+  }
+
+  function toggleCardSelection(card, imageUrl) {
+    if (selectedImageUrls.has(imageUrl)) {
+      selectedImageUrls.delete(imageUrl);
+      card.classList.remove("selected");
+    } else {
+      selectedImageUrls.add(imageUrl);
+      card.classList.add("selected");
+    }
+    renderSelectionHint();
+  }
+
   loadRecent();
+  renderSelectionHint();
 
   searchBtn.addEventListener("click", () => doSearch(searchInput.value.trim()));
   searchInput.addEventListener("keydown", (e) => {
@@ -141,7 +181,10 @@ function initCarFinder() {
     if (!query) return;
 
     saveRecent(query);
+    selectedImageUrls.clear();
+    pendingImageUrls = null;
     resultsGrid.innerHTML = "";
+    renderSelectionHint();
     statusEl.innerHTML = '<div class="cf-spinner"></div>';
 
     try {
@@ -195,12 +238,27 @@ function initCarFinder() {
         resultsGrid.appendChild(card);
         count++;
 
+        card.addEventListener("click", () => {
+          toggleCardSelection(card, fullUrl);
+        });
+
         card.addEventListener("dragstart", (e) => {
-          pendingImageUrl = fullUrl;
+          let dragUrls;
+          if (selectedImageUrls.size && selectedImageUrls.has(fullUrl)) {
+            dragUrls = Array.from(selectedImageUrls);
+          } else {
+            selectOnlyCard(card, fullUrl);
+            dragUrls = [fullUrl];
+          }
+
+          pendingImageUrls = dragUrls;
           dropHandled = false;
           card.classList.add("dragging");
-          e.dataTransfer.setData("text/plain", fullUrl);
-          e.dataTransfer.setData("application/x-car-finder", fullUrl);
+          e.dataTransfer.setData("text/plain", dragUrls[0]);
+          e.dataTransfer.setData(
+            "application/x-car-finder",
+            JSON.stringify(dragUrls)
+          );
           e.dataTransfer.effectAllowed = "copy";
         });
 
@@ -209,7 +267,7 @@ function initCarFinder() {
           removeHighlight();
           setTimeout(() => {
             if (!dropHandled) {
-              pendingImageUrl = null;
+              pendingImageUrls = null;
             }
           }, 0);
         });
@@ -356,7 +414,32 @@ function initCarFinder() {
   }
 
   function isOurDrag(e) {
-    return pendingImageUrl || (e.dataTransfer && e.dataTransfer.types.includes("application/x-car-finder"));
+    return (
+      (pendingImageUrls && pendingImageUrls.length > 0) ||
+      (e.dataTransfer &&
+        e.dataTransfer.types.includes("application/x-car-finder"))
+    );
+  }
+
+  function getDraggedUrls(e) {
+    if (pendingImageUrls && pendingImageUrls.length) {
+      return pendingImageUrls.slice();
+    }
+
+    const raw = e.dataTransfer?.getData("application/x-car-finder");
+    if (!raw) return [];
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((url) => typeof url === "string" && url);
+      }
+      if (typeof parsed === "string" && parsed) {
+        return [parsed];
+      }
+    } catch (_) {}
+
+    return [raw];
   }
 
   document.addEventListener(
@@ -429,13 +512,13 @@ function initCarFinder() {
 
       removeHighlight();
 
-      const url = pendingImageUrl || e.dataTransfer.getData("application/x-car-finder");
+      const urls = getDraggedUrls(e);
       dropHandled = true;
-      pendingImageUrl = null;
+      pendingImageUrls = null;
 
-      if (!url) return;
+      if (!urls.length) return;
 
-      handleDrop(target, url).then(
+      handleDrop(target, urls).then(
         () => flashSuccess(target),
         (err) => {
           console.error("Car Finder: drop failed", err);
@@ -446,7 +529,7 @@ function initCarFinder() {
     true
   );
 
-  async function handleDrop(target, imageUrl) {
+  async function fetchImageAsFile(imageUrl, fallbackIndex) {
     const result = await chrome.runtime.sendMessage({
       action: "fetchImage",
       url: imageUrl,
@@ -458,17 +541,48 @@ function initCarFinder() {
 
     const res = await fetch(result.dataUrl);
     const blob = await res.blob();
-    const filename =
-      imageUrl.split("/").pop().split("?")[0] || "car-image.jpg";
-    const file = new File([blob], filename, { type: result.type || blob.type });
+    const parsedName = imageUrl.split("/").pop().split("?")[0];
+    const filename = parsedName || `car-image-${fallbackIndex + 1}.jpg`;
+    return new File([blob], filename, { type: result.type || blob.type });
+  }
 
-    function applyFileToInput(input, nextFile) {
+  async function handleDrop(target, imageUrls) {
+    const normalizedUrls = (Array.isArray(imageUrls) ? imageUrls : [imageUrls])
+      .filter((url) => typeof url === "string" && url);
+    const uniqueUrls = Array.from(new Set(normalizedUrls));
+    if (!uniqueUrls.length) {
+      throw new Error("No image URLs to upload");
+    }
+
+    const settledFiles = await Promise.allSettled(
+      uniqueUrls.map((url, index) => fetchImageAsFile(url, index))
+    );
+    const files = settledFiles
+      .filter((result) => result.status === "fulfilled")
+      .map((result) => result.value);
+
+    if (!files.length) {
+      const firstError = settledFiles.find((result) => result.status === "rejected");
+      throw firstError?.reason || new Error("Image fetch failed");
+    }
+
+    if (files.length < uniqueUrls.length) {
+      console.warn(
+        "Car Finder: some selected images failed to fetch",
+        settledFiles
+      );
+    }
+
+    function applyFilesToInput(input, nextFiles) {
       if (!input || input.disabled) return false;
+
       const dt = new DataTransfer();
       if (input.multiple && input.files?.length) {
         Array.from(input.files).forEach((existingFile) => dt.items.add(existingFile));
       }
-      dt.items.add(nextFile);
+
+      const filesToApply = input.multiple ? nextFiles : [nextFiles[0]];
+      filesToApply.forEach((nextFile) => dt.items.add(nextFile));
       input.files = dt.files;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -476,28 +590,30 @@ function initCarFinder() {
     }
 
     if (target.matches('input[type="file"]')) {
-      applyFileToInput(target, file);
+      applyFilesToInput(target, files);
       return;
     }
 
     const dt = new DataTransfer();
-    dt.items.add(file);
+    files.forEach((file) => dt.items.add(file));
     const enterOverInit = { bubbles: true, cancelable: true, dataTransfer: dt };
     target.dispatchEvent(new DragEvent("dragenter", enterOverInit));
     target.dispatchEvent(new DragEvent("dragover", enterOverInit));
     const dropInit = { bubbles: true, cancelable: true, dataTransfer: dt };
     const dropWasNotCanceled = target.dispatchEvent(new DragEvent("drop", dropInit));
 
-    target.dispatchEvent(
-      new CustomEvent("fileAdded", {
-        bubbles: true,
-        detail: { file, files: dt.files },
-      })
-    );
+    files.forEach((file) => {
+      target.dispatchEvent(
+        new CustomEvent("fileAdded", {
+          bubbles: true,
+          detail: { file, files: dt.files },
+        })
+      );
+    });
     target.dispatchEvent(
       new CustomEvent("filesAdded", {
         bubbles: true,
-        detail: { file, files: dt.files },
+        detail: { file: files[0], files: dt.files },
       })
     );
 
@@ -505,7 +621,7 @@ function initCarFinder() {
     if (dropWasNotCanceled) {
       const nearbyInputs = collectNearbyFileInputs(target);
       if (nearbyInputs.length) {
-        applyFileToInput(nearbyInputs[0], file);
+        applyFilesToInput(nearbyInputs[0], files);
       }
     }
   }

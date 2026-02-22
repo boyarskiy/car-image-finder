@@ -125,6 +125,13 @@
   font-size: 13px;
 }
 
+#car-finder-panel .cf-selection {
+  min-height: 16px;
+  margin: 0 0 8px;
+  color: #5e6a7d;
+  font-size: 12px;
+}
+
 #car-finder-panel .cf-spinner {
   width: 24px;
   height: 24px;
@@ -148,6 +155,7 @@
 }
 
 #car-finder-panel .cf-thumb {
+  position: relative;
   border-radius: 8px;
   overflow: hidden;
   cursor: grab;
@@ -158,6 +166,22 @@
 
 #car-finder-panel .cf-thumb:hover {
   border-color: #4a90e2;
+}
+
+#car-finder-panel .cf-thumb.selected {
+  border-color: #2f7dd1;
+}
+
+#car-finder-panel .cf-thumb.selected::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #2f7dd1;
+  box-shadow: 0 0 0 2px #fff;
 }
 
 #car-finder-panel .cf-thumb img {
