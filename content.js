@@ -270,11 +270,65 @@ function initCarFinder() {
 
   function findDropTarget(startEl) {
     let el = startEl;
-    for (let i = 0; i < 11 && el && el !== document.documentElement; i++) {
+    while (el && el !== document.documentElement) {
       if (isDropTarget(el)) return el;
+
+      const nestedInput = el.querySelector?.('input[type="file"]:not([disabled])');
+      if (nestedInput) return nestedInput;
+
+      if (el.matches?.("label[for]")) {
+        const forId = el.getAttribute("for");
+        if (forId) {
+          const linkedInput = document.getElementById(forId);
+          if (linkedInput?.matches?.('input[type="file"]:not([disabled])')) {
+            return linkedInput;
+          }
+        }
+      }
+
       el = el.parentElement;
     }
     return null;
+  }
+
+  function collectNearbyFileInputs(startEl) {
+    const seen = new Set();
+    const found = [];
+    let el = startEl;
+
+    while (el && el !== document.documentElement) {
+      if (el.matches?.('input[type="file"]:not([disabled])') && !seen.has(el)) {
+        seen.add(el);
+        found.push(el);
+      }
+
+      const nested = el.querySelectorAll?.('input[type="file"]:not([disabled])') || [];
+      nested.forEach((input) => {
+        if (!seen.has(input)) {
+          seen.add(input);
+          found.push(input);
+        }
+      });
+
+      if (el.matches?.("label[for]")) {
+        const forId = el.getAttribute("for");
+        if (forId) {
+          const linkedInput = document.getElementById(forId);
+          if (
+            linkedInput?.matches?.('input[type="file"]:not([disabled])') &&
+            !seen.has(linkedInput)
+          ) {
+            seen.add(linkedInput);
+            found.push(linkedInput);
+          }
+        }
+      }
+
+      if (found.length >= 4) break;
+      el = el.parentElement;
+    }
+
+    return found;
   }
 
   function removeHighlight() {
@@ -358,7 +412,16 @@ function initCarFinder() {
       e.preventDefault();
       e.stopPropagation();
 
-      const target = findDropTarget(e.target);
+      const pointTarget = document.elementFromPoint(e.clientX, e.clientY);
+      const fallbackTarget =
+        currentHighlighted &&
+        document.documentElement.contains(currentHighlighted)
+          ? currentHighlighted
+          : null;
+      const target =
+        findDropTarget(e.target) ||
+        findDropTarget(pointTarget) ||
+        fallbackTarget;
       if (!target) {
         removeHighlight();
         return;
@@ -399,24 +462,31 @@ function initCarFinder() {
       imageUrl.split("/").pop().split("?")[0] || "car-image.jpg";
     const file = new File([blob], filename, { type: result.type || blob.type });
 
-    const dt = new DataTransfer();
-    dt.items.add(file);
+    function applyFileToInput(input, nextFile) {
+      if (!input || input.disabled) return false;
+      const dt = new DataTransfer();
+      if (input.multiple && input.files?.length) {
+        Array.from(input.files).forEach((existingFile) => dt.items.add(existingFile));
+      }
+      dt.items.add(nextFile);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
 
     if (target.matches('input[type="file"]')) {
-      target.files = dt.files;
-      target.dispatchEvent(new Event("change", { bubbles: true }));
-      target.dispatchEvent(new Event("input", { bubbles: true }));
+      applyFileToInput(target, file);
       return;
     }
 
+    const dt = new DataTransfer();
+    dt.items.add(file);
     const enterOverInit = { bubbles: true, cancelable: true, dataTransfer: dt };
     target.dispatchEvent(new DragEvent("dragenter", enterOverInit));
     target.dispatchEvent(new DragEvent("dragover", enterOverInit));
-
-    const dtDrop = new DataTransfer();
-    dtDrop.items.add(file);
-    const dropInit = { bubbles: true, cancelable: true, dataTransfer: dtDrop };
-    target.dispatchEvent(new DragEvent("drop", dropInit));
+    const dropInit = { bubbles: true, cancelable: true, dataTransfer: dt };
+    const dropWasNotCanceled = target.dispatchEvent(new DragEvent("drop", dropInit));
 
     target.dispatchEvent(
       new CustomEvent("fileAdded", {
@@ -430,6 +500,14 @@ function initCarFinder() {
         detail: { file, files: dt.files },
       })
     );
+
+    // Fallback for React/Next dropzones that rely on hidden <input type="file"> changes.
+    if (dropWasNotCanceled) {
+      const nearbyInputs = collectNearbyFileInputs(target);
+      if (nearbyInputs.length) {
+        applyFileToInput(nearbyInputs[0], file);
+      }
+    }
   }
 
   function scanDropTargets() {
