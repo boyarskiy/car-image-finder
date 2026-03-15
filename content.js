@@ -49,6 +49,10 @@ function initCarFinder() {
         <input type="text" id="cf-search-input" class="cf-input" placeholder="e.g. Toyota Supra, Ducati Panigale" />
         <button id="cf-search-btn" class="cf-btn">Search</button>
       </div>
+      <div class="cf-toolbar">
+        <button id="cf-clear-selection-btn" class="cf-btn cf-btn-ghost" type="button">Clear Selection</button>
+        <button id="cf-reset-search-btn" class="cf-btn cf-btn-ghost" type="button">Reset Search</button>
+      </div>
       <div id="cf-recent" class="cf-recent"></div>
       <div id="cf-status" class="cf-status"></div>
       <div id="cf-selection" class="cf-selection"></div>
@@ -59,6 +63,8 @@ function initCarFinder() {
 
   const searchInput = document.getElementById("cf-search-input");
   const searchBtn = document.getElementById("cf-search-btn");
+  const clearSelectionBtn = document.getElementById("cf-clear-selection-btn");
+  const resetSearchBtn = document.getElementById("cf-reset-search-btn");
   const closeBtn = document.getElementById("cf-close");
   const resultsGrid = document.getElementById("cf-results");
   const statusEl = document.getElementById("cf-status");
@@ -150,6 +156,22 @@ function initCarFinder() {
       .forEach((el) => el.classList.remove("selected"));
   }
 
+  function clearSelection() {
+    selectedImageUrls.clear();
+    pendingImageUrls = null;
+    clearSelectedCards();
+    renderSelectionHint();
+  }
+
+  function resetSearch() {
+    clearSelection();
+    removeHighlight();
+    resultsGrid.innerHTML = "";
+    statusEl.textContent = "";
+    searchInput.value = "";
+    searchInput.focus();
+  }
+
   function selectOnlyCard(card, imageUrl) {
     selectedImageUrls.clear();
     clearSelectedCards();
@@ -173,6 +195,8 @@ function initCarFinder() {
   renderSelectionHint();
 
   searchBtn.addEventListener("click", () => doSearch(searchInput.value.trim()));
+  clearSelectionBtn.addEventListener("click", () => clearSelection());
+  resetSearchBtn.addEventListener("click", () => resetSearch());
   searchInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") doSearch(searchInput.value.trim());
   });
@@ -181,10 +205,8 @@ function initCarFinder() {
     if (!query) return;
 
     saveRecent(query);
-    selectedImageUrls.clear();
-    pendingImageUrls = null;
+    clearSelection();
     resultsGrid.innerHTML = "";
-    renderSelectionHint();
     statusEl.innerHTML = '<div class="cf-spinner"></div>';
 
     try {
@@ -519,7 +541,10 @@ function initCarFinder() {
       if (!urls.length) return;
 
       handleDrop(target, urls).then(
-        () => flashSuccess(target),
+        () => {
+          flashSuccess(target);
+          clearSelection();
+        },
         (err) => {
           console.error("Car Finder: drop failed", err);
           flashError(target);
