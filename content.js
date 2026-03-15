@@ -201,6 +201,27 @@ function initCarFinder() {
     if (e.key === "Enter") doSearch(searchInput.value.trim());
   });
 
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  async function downloadImage(url, title) {
+    const result = await chrome.runtime.sendMessage({ action: "fetchImage", url });
+    if (result.error) return;
+    const res = await fetch(result.dataUrl);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    const ext = url.split(".").pop().split("?")[0] || "jpg";
+    a.download = (title || "car-image").replace(/^File:/, "") + "." + ext;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+  }
+
   async function doSearch(query) {
     if (!query) return;
 
@@ -230,7 +251,7 @@ function initCarFinder() {
         "https://en.wikipedia.org/w/api.php?action=query" +
         "&titles=" +
         encodeURIComponent(titles) +
-        "&prop=imageinfo&iiprop=url&iiurlwidth=400&format=json&origin=*";
+        "&prop=imageinfo&iiprop=url|size&iiurlwidth=400&format=json&origin=*";
 
       const infoRes = await fetch(infoUrl);
       const infoData = await infoRes.json();
@@ -257,6 +278,26 @@ function initCarFinder() {
         img.draggable = false;
 
         card.appendChild(img);
+
+        const infoBar = document.createElement("div");
+        infoBar.className = "cf-thumb-info";
+
+        const sizeText = document.createElement("span");
+        sizeText.textContent = `${info.width}×${info.height} · ${formatFileSize(info.size)}`;
+
+        const dlBtn = document.createElement("button");
+        dlBtn.className = "cf-download-btn";
+        dlBtn.title = "Download";
+        dlBtn.textContent = "⬇";
+        dlBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          downloadImage(fullUrl, page.title);
+        });
+
+        infoBar.appendChild(sizeText);
+        infoBar.appendChild(dlBtn);
+        card.appendChild(infoBar);
+
         resultsGrid.appendChild(card);
         count++;
 
